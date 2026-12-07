@@ -5,15 +5,15 @@ title: "Ugly but fast dot product"
 category: llm
 ---
 
-A core linear algebra primitive used almost everywhere in machine learning is matrix multiplication. Given two matrices $$A \in \mathbb{R}^{m \times k}$$ and $$B \in \mathbb{R}^{k \times n}$$, every entry of their product $$C = A B$$ is the dot product between the $$i$$-th row of $$A$$ and the $$j$$-th column of $$B$$:
+Matrix multiplication sits behind almost everything in machine learning. Given two matrices $$A \in \mathbb{R}^{m \times k}$$ and $$B \in \mathbb{R}^{k \times n}$$, each entry of their product $$C = A B$$ is simply the dot product of the $$i$$-th row of $$A$$ with the $$j$$-th column of $$B$$:
 
 $$
 C_{i,j} = \langle A_{i,:}, B_{:,j} \rangle = \sum_{l=0}^{k-1} A_{i,l} B_{l,j}
 $$
 
-Because of this structure, when writing CPU-based matrix multiplication kernels, it is common to experiment first with dot-product kernels.
+Because of this, when people write CPU matrix multiplication kernels, they often start by experimenting with dot-product kernels.
 
-In its most trivial form, a Rust dot-product kernel looks like this:
+In its simplest form, a Rust dot product looks like this:
 
 ```rust
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -21,9 +21,9 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 }
 ```
 
-Benchmarked on two 5,120-element `f32` slices on an Apple M4 Pro, this implementation runs at about **4.2 GFLOP/s** (more on what GFLOP/s measures later; for now, treat it simply as a measure of throughput).
+Benchmarked on two 5,120-element `f32` slices on an Apple M4 Pro, this runs at about **4.2 GFLOP/s**. We will look closely at what GFLOP/s means in a moment; for now, just read it as a measure of speed.
 
-Now replace that one-liner with a much uglier version of the exact same operation:
+Now replace that one-liner with a much uglier version of the same math:
 
 ```rust
 fn dot<const LANES: usize>(a: &[f32], b: &[f32]) -> f32 {
@@ -48,34 +48,34 @@ fn dot<const LANES: usize>(a: &[f32], b: &[f32]) -> f32 {
 }
 ```
 
-With `LANES = 16`, throughput balloons from **4.2 GFLOP/s** to **49.7 GFLOP/s**, nearly twelve times faster for doing the same math. How is that possible?
+With `LANES = 16`, throughput jumps from **4.2 GFLOP/s** to **49.7 GFLOP/s**, nearly twelve times faster for doing the same computation. How is that possible?
 
 ## Roofline model and arithmetic intensity
 
-Accessing memory is expensive, so a good algorithm tries to squeeze as many useful operations as possible out of each byte loaded from memory. When looking at arithmetic kernels, two main axes separate one workload from another: how many bytes the numerical type occupies (higher precision requires more bytes), and how much computation the operation actually performs on those bytes.
+Accessing memory is expensive, so a good algorithm tries to squeeze as much work as possible out of every byte it loads. Two things mostly shape how much work you get per byte: the size of the numerical type (higher precision takes more bytes) and what the operation itself does with those numbers.
 
-Some operations do a lot of math per byte loaded, while others move a lot of bytes for very little math. To capture this, we measure **arithmetic intensity**, defined as FLOP/byte, which splits workloads into two regimes:
+Some operations do plenty of math for every byte they read, while others move a lot of bytes for very little math. We measure this ratio as **arithmetic intensity**, written in FLOP/byte. It separates workloads into two regimes:
 
-- **Memory-bound** (low FLOP/byte): loaded bytes dominate FLOPs, so the processor spends most of its time waiting for data.
-- **Compute-bound** (high FLOP/byte): FLOPs dominate loaded bytes, so the processor spends most of its time busy executing instructions.
+- **Memory-bound** (low FLOP/byte): memory traffic dominates, so the CPU spends most of its time waiting for data.
+- **Compute-bound** (high FLOP/byte): arithmetic dominates, so the CPU spends most of its time busy executing instructions.
 
-Knowing which regime an operation falls into guides optimization. For memory-bound workloads, you want to extract as much work as possible from every byte loaded, so memory layout and access patterns pay off far more than shaving off a few instructions. For compute-bound workloads, you are already doing heavy work per byte, so reducing the number of operations or executing them faster pays off more, even at the expense of extra memory (such as caching intermediate results).
+Knowing which side you are on tells you where to spend your effort. For a memory-bound operation, better memory layouts and access patterns matter far more than saving a few instructions. For a compute-bound operation, you are already doing heavy math per byte, so cutting down the number of operations or running them faster pays off, even if it costs extra memory for caching intermediate results.
 
-Take the dot product of two `f32` (4-byte) vectors of length $$N$$. Computing it requires $$N$$ multiplications and $$N - 1$$ additions, for $$2N - 1$$ FLOPs in total. Meanwhile, we load two 4-byte floats per pair and write a single 4-byte scalar result, for $$2 \cdot 4N + 4 = 4(2N + 1)$$ bytes of traffic. Therefore, the arithmetic intensity of a reasonable implementation of this operation would be:
+Consider the dot product of two `f32` vectors of length $$N$$. Since each `f32` is 4 bytes, we load $$2 \cdot 4N$$ bytes of input and write a single 4-byte scalar result, for $$4(2N + 1)$$ bytes in total. Along the way we perform $$N$$ multiplications and $$N - 1$$ additions, or $$2N - 1$$ FLOPs. That gives an arithmetic intensity of:
 
 $$
 \frac{2N - 1}{4(2N + 1)} \xrightarrow{N \to \infty} \frac{1}{4} = 0.25\text{ FLOP/byte}
 $$
 
-Because this ratio stays flat at `0.25 FLOP/byte` regardless of $$N$$, the dot product is a textbook memory-bound operation. Notice also how precision interacts with it: switching from `f32` to `f64` (8 bytes) cuts the ceiling in half to `0.125 FLOP/byte`.
+No matter how large $$N$$ gets, this ratio stays flat at `0.25 FLOP/byte`, making the dot product a textbook memory-bound operation. Precision pulls it down even further: switching from `f32` to 8-byte `f64` cuts the ratio in half to `0.125 FLOP/byte`.
 
-Multiplying arithmetic intensity ($$\text{FLOP/byte}$$) by memory bandwidth ($$\text{GB/s}$$) yields the maximum floating-point throughput the memory subsystem can feed, measured in **GFLOP/s**. Together with the processor's peak compute rate, this forms the **roofline model**:
+Multiply arithmetic intensity ($$\text{FLOP/byte}$$) by memory bandwidth ($$\text{GB/s}$$) and you get the highest floating-point rate the memory system can sustain, measured in **GFLOP/s**. Together with the CPU's peak compute speed, this gives the **roofline model**:
 
 $$
 \text{Throughput (GFLOP/s)} \le \min\!\big(\text{Peak Compute},\; \text{Bandwidth (GB/s)} \times \text{Arithmetic Intensity (FLOP/byte)}\big)
 $$
 
-Solving the memory term for bandwidth turns GFLOP/s into a way to check whether we are actually using what the hardware offers. Our naive dot-product kernel runs at 4.2 GFLOP/s with an arithmetic intensity of 0.25 FLOP/byte, which implies an effective streaming bandwidth of only **~16.8 GB/s**. By contrast, the ugly kernel at 49.7 GFLOP/s is streaming at **~199 GB/s** (our two 5,120-element `f32` slices take 40 KB, fitting inside the Apple M4 Pro's 128 KB L1 cache). The naive kernel is nowhere near the memory roof, which means execution itself is stalling long before bandwidth becomes the bottleneck.
+We can also read that formula backwards to check how much of the hardware we are actually using. At 4.2 GFLOP/s and 0.25 FLOP/byte, the naive dot product is effectively streaming data at only **~16.8 GB/s**. The ugly kernel at 49.7 GFLOP/s reaches **~199 GB/s**, since two 5,120-element `f32` slices take 40 KB and fit comfortably inside the Apple M4 Pro's 128 KB L1 cache. The naive version is nowhere near the memory roof, so something in execution itself must be holding it back.
 
 ## SIMD, LLVM, and autovectorization
 
