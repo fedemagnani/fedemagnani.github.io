@@ -1,8 +1,23 @@
 ---
 share: true
 layout: post
-title: "Ugly but fast dot product"
+title: "Ugly (but fast) dot product"
 category: llm
+---
+
+## TL;DR
+
+- The dot product is a memory-bound operation, and the roofline model gives you a visual sense of how much headroom you have left to optimize it.
+- Floating-point addition is not associative under IEEE 754, so `((a + b) + c) + d != (a + b) + (c + d)`:
+  - You cannot parallelize intermediate sums because regrouping them changes the result, blocking autovectorization and SIMD.
+  - It creates a dependency chain where `c` and `d` must wait for `a + b`, breaking CPU pipelining and wasting cycles.
+- Storing intermediate results in separate lanes hints the autovectorizer to use SIMD registers, each holding up to four `f32` partial sums.
+    - That enables both SIMD (four partial sums in one instruction) and pipelining across batches of four written to independent vector registers.
+    - Adding more vector registers speeds up the loop until:
+        - memory bandwidth stalls the pipeline waiting for data 
+        - registers spill to the stack
+        - on short vectors the final horizontal sum dominates.
+
 ---
 
 Matrix multiplication sits behind almost everything in machine learning. Given two matrices $$A \in \mathbb{R}^{m \times k}$$ and $$B \in \mathbb{R}^{k \times n}$$, each entry of their product $$C = A B$$ is simply the dot product of the $$i$$-th row of $$A$$ with the $$j$$-th column of $$B$$:
@@ -83,6 +98,10 @@ $$
 
 We can also read that formula backwards to check how much of the hardware we are actually using. At 4.2 GFLOP/s and 0.25 FLOP/byte, the [naive dot product](#naive-kernel) is effectively streaming data at only **~16.8 GB/s**. The [ugly kernel](#lanes-kernel) at 49.7 GFLOP/s reaches **~199 GB/s**, since two 5,120-element `f32` slices take 40 KB and fit comfortably inside the Apple M4 Pro's 128 KB L1 cache. The naive version is nowhere near the memory roof, so something in execution itself must be holding it back.
 
+Plotted on a chart, the roofline model gives you an immediate visual feeling of how much headroom you have left to optimize: the vertical gap between your kernel and the roof is the performance still on the table. Both kernels below keep the exact same arithmetic intensity, `0.25 FLOP/byte`. The [ugly kernel](#lanes-kernel) simply performs far more operations per second thanks to SIMD and pipelining, shifting the dot straight up until it touches the roof, which is the best we can do at this arithmetic intensity.
+
+{% include roofline-diagram.html %}
+
 ## SIMD, LLVM, and autovectorization
 
 A CPU does not do arithmetic directly on main memory. It first loads numbers into **registers**, small, fast storage slots sitting right inside the core. In regular scalar code, one instruction handles one number at a time: it loads a single `f32` into a register like `s0`, runs one multiply or add, and writes one result back.
@@ -128,12 +147,14 @@ Look at what LLVM did here. It actually vectorized the loads and the products wi
 It vectorized the products, but refused to vectorize the sums. The reason is the IEEE 754 floating-point standard. Because floats round after every operation, floating-point addition is not associative:
 
 $$
-(x + y) + z \neq x + (y + z)
+((a + b) + c) + d \neq (a + b) + (c + d)
 $$
 
-You can check this in one line of Rust. `(1e20_f32 + -1e20_f32) + 1.0` gives `1.0`, while `1e20_f32 + (-1e20_f32 + 1.0)` gives `0.0` because `1.0` disappears when rounded next to `-1e20`. When we call `Iterator::sum` on `f32`, we are asking for the exact result of a strict left-to-right chain of additions: `(((a[0]*b[0] + a[1]*b[1]) + a[2]*b[2]) + ...)`. Splitting that chain across four SIMD lanes would change the order of additions and could produce a different float, so LLVM is not allowed to do it.
+You can verify this in one line of Rust. `((1e20_f32 + 1.0) + -1e20_f32) + 1.0` gives `1.0`, while `(1e20_f32 + 1.0) + (-1e20_f32 + 1.0)` gives `0.0` because both `1.0` terms vanish when rounded next to `1e20` and `-1e20`.
 
-Now compare that with the [`LANES` kernel](#lanes-kernel). By storing running totals in `acc = [0.0f32; LANES]` and walking fixed chunks from `as_chunks::<LANES>()`, we explicitly ask for `LANES` independent partial sums. LLVM no longer has to preserve a single left-to-right order inside the hot loop, so it keeps both the multiplies and the additions vertical across four vector registers `v0` through `v3`:
+Notice what the two sides of that inequality mean. On the left, `((a + b) + c) + d` is one strict left-to-right chain, which is the exact order `Iterator::sum` asks for on `f32`. You must finish `a + b` before you can add `c`, and finish that before you can add `d`. On the right, `(a + b) + (c + d)` splits the work into independent intermediate sums that only meet at the end. Regrouping the left side into the right side is exactly what parallelizing sums requires, yet doing so can produce a different float, so LLVM is not allowed to do it.
+
+Now compare that with the [`LANES` kernel](#lanes-kernel). Instead of one running total, we store intermediate results in separate lanes inside `acc = [0.0f32; LANES]` and walk fixed chunks from `as_chunks::<LANES>()`. That explicitly hints the autovectorizer to use NEON SIMD registers, each holding four `f32` intermediate results at once. Inside the hot loop, LLVM now keeps both the multiplies and the additions vertical across four vector registers `v0` through `v3`:
 
 <a id="lanes-asm"></a>
 
@@ -165,11 +186,17 @@ That explains why the ugly kernel vectorizes, and leaves one puzzle behind. A NE
 
 Modern CPU cores do not wait for one instruction to finish before starting the next. Like an assembly line, **CPU pipelining** splits each instruction into stages so the core can start a new instruction every cycle while earlier ones are still in flight. A core also has multiple execution units, so it can even start several independent instructions in the very same cycle.
 
-This breaks down whenever one instruction needs the result of the one right before it. That sequence is called a **dependency chain**. Look back at the [naive assembly](#naive-asm). All 16 scalar `fadd` instructions write into the same register `s0`, creating one long dependency chain. Every addition has to wait for the previous one to finish before it can begin, so the pipeline sits idle and wastes cycles. On an Apple M4 Pro running around 4.5 GHz, a 2-cycle `fadd` latency retires one element every two cycles, capping throughput near 4.5 GFLOP/s, right where our naive kernel landed.
+This breaks down whenever one instruction needs the result of the one right before it. That sequence is called a **dependency chain**, and it is the exact shape of `((a + b) + c) + d`: you can add `c` and `d` only after you finish `a + b`. Look back at the [naive assembly](#naive-asm). All 16 scalar `fadd` instructions write into the same register `s0`, forming one long dependency chain where every addition waits for the previous one and wastes CPU cycles. On an Apple M4 Pro running around 4.5 GHz, a 2-cycle `fadd` latency retires one element every two cycles, capping throughput near 4.5 GFLOP/s, right where our naive kernel landed.
 
-Now look back at the [`LANES = 16` assembly](#lanes-asm). Instead of piling everything into one register, LLVM accumulates into four separate vector registers, `v0` through `v3`. Because each register is independent, the core does not have to wait for `v0` to finish before working on `v1`, `v2`, and `v3`. It can pipeline them back to back and even issue multiple vector accumulations in the same cycle, keeping the execution units busy.
+Now look back at the [`LANES = 16` assembly](#lanes-asm). Autovectorization gives us two layers of parallelism at once: 
+- each `fadd.4s` computes four intermediate results in a single CPU instruction. 
+- those batches of four intermediate results are written to separate vector registers, `v0` through `v3`, so they do not depend on each other at all. 
 
-In general, the more independent accumulators we keep in flight, the more work the CPU can overlap at once. That benefit has a hard ceiling, though. Once the execution units are fed fast enough, the memory subsystem can still stream only so many bytes per second, and throughput flattens right against the [roofline formula](#roofline-formula). Push the accumulator count even further and the CPU runs short of free vector registers, forcing LLVM to spill registers to the stack.
+The CPU can pipeline them back to back and issue multiple batches of four in the same cycle, keeping its execution units busy.
+
+In general, the more vector registers we use, the more batches the CPU can pipeline in parallel. That speedup cannot grow forever, though. Eventually memory bandwidth (bytes per second) becomes the bottleneck and extra pipelined SIMD instructions stall waiting for data against the [roofline formula](#roofline-formula). Push the register count even further and live accumulators spill onto the stack, while on short vectors the final horizontal sum across all lanes ends up costing more than computing the intermediate results.
+
+{% include pipelining-diagram.html %}
 
 Before looking at the numbers, it helps to separate two terms in our [`LANES` kernel](#lanes-kernel). `LANES` is the total number of partial sums in `acc`. Since one 128-bit NEON register holds four `f32` values, the number of **vector accumulators** (and therefore independent dependency chains) is `LANES / 4`. With `LANES = 16`, those 16 partial sums live across four vector registers, `v0` through `v3`.
 

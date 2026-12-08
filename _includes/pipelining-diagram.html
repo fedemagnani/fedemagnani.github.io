@@ -1,0 +1,239 @@
+<!-- Excalidraw-style CPU pipelining staircase comparing 1 serial dependency chain (s0)
+     against 4 independent NEON accumulator registers (v0..v3) on a 4-cycle pipeline.
+     Self-contained inline SVG + vanilla JS. -->
+<style>
+  @font-face { font-family: "Excalifont"; font-display: swap;
+    src: url("{{ site.baseurl }}/assets/fonts/Excalifont-Regular-latin.woff2") format("woff2"),
+         url("https://unpkg.com/@excalidraw/excalidraw@0.18.1/dist/prod/fonts/Excalifont/Excalifont-Regular-a88b72a24fb54c9f94e3b5fdaa7481c9.woff2") format("woff2");
+    unicode-range: U+20-7E, U+A0-FF, U+2013-2014, U+2018-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20AC, U+2122, U+2212; }
+  @font-face { font-family: "Virgil"; font-display: swap;
+    src: url("https://unpkg.com/@excalidraw/excalidraw@0.18.1/dist/prod/fonts/Virgil/Virgil-Regular.woff2") format("woff2"); }
+  .pipe-anim { font-family: "Excalifont", "Virgil", "Segoe Print", "Comic Sans MS", cursive; font-size: 15px; line-height: 1.3; margin: 1.6em 0; }
+  .pipe-anim .pa-bar { display: flex; gap: .55em; align-items: center; justify-content: center; flex-wrap: wrap; margin-bottom: .6em; }
+  .pipe-anim .pa-btn { height: 2em; min-width: 2em; padding: 0 .55em; cursor: pointer; background: transparent; color: inherit; font: inherit; line-height: 1;
+    border: 1.6px solid currentColor; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; display: inline-flex; align-items: center; justify-content: center; }
+  .pipe-anim .pa-btn:hover { background: rgba(127,127,127,.12); }
+  .pipe-anim .pa-btn svg { width: 1em; height: 1em; }
+</style>
+
+<figure class="pipe-anim">
+  <div class="pa-bar">
+    <button type="button" class="pa-btn" data-pa="play" aria-label="play/pause"></button>
+    <button type="button" class="pa-btn" data-pa="prev" aria-label="previous cycle">&larr;</button>
+    <button type="button" class="pa-btn" data-pa="next" aria-label="next cycle">&rarr;</button>
+    <button type="button" class="pa-btn" data-pa="reset" aria-label="reset">&#8634;</button>
+  </div>
+
+  <svg viewBox="0 0 1070 436" xmlns="http://www.w3.org/2000/svg" style="width:100%; height:auto; display:block; font-family:inherit; color:inherit; fill:currentColor; user-select:none;">
+    <defs>
+      <filter id="pa-rough" filterUnits="userSpaceOnUse" x="0" y="0" width="1070" height="436">
+        <feTurbulence type="fractalNoise" baseFrequency="0.016" numOctaves="2" seed="29" result="n"/>
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="2.0" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <marker id="pa-arr-red" viewBox="0 0 12 12" refX="9.5" refY="6" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M2.5,2.5 L9.5,6 L2.5,9.5" fill="none" stroke="#d9442b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </marker>
+    </defs>
+
+    <!-- Clock cycle column headers & vertical grid -->
+    <text x="138" y="26" text-anchor="end" font-size="13.5" opacity=".75">clock cycle</text>
+    <g id="pa-cycles-hdr" font-size="13" text-anchor="middle" opacity=".82"></g>
+    <g id="pa-grid" fill="none" stroke="currentColor" stroke-width="1" opacity=".13"></g>
+
+    <!-- Active clock cycle highlight column -->
+    <rect id="pa-col-hl" x="152" y="34" width="74" height="364" rx="4" fill="#d9822b" fill-opacity=".11"/>
+
+    <!-- ===== Top panel: Naive kernel (1 dependency chain on s0) ===== -->
+    <text x="152" y="55" font-size="15.5">Naive: 1 dependency chain on s0  (((a + b) + c) + d)</text>
+    <text id="pa-naive-count" x="1040" y="55" text-anchor="end" font-size="14" fill="#d9442b"></text>
+
+    <text x="138" y="96" text-anchor="end" font-size="14" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">s0</text>
+    <text x="138" y="138" text-anchor="end" font-size="12" opacity=".6">started</text>
+
+    <g id="pa-naive-blocks"></g>
+    <g id="pa-naive-deps" filter="url(#pa-rough)" fill="none" stroke="#d9442b" stroke-width="1.6" stroke-linecap="round"></g>
+    <g id="pa-naive-starts"></g>
+
+    <!-- Divider -->
+    <line x1="36" y1="166" x2="1044" y2="166" stroke="currentColor" stroke-width="1.2" stroke-dasharray="6 5" opacity=".32"/>
+
+    <!-- ===== Bottom panel: LANES = 16 (4 independent registers v0..v3) ===== -->
+    <text x="152" y="192" font-size="15.5">LANES = 16: 4 independent accumulator registers (v0..v3, 4 floats each)</text>
+    <text id="pa-vec-count" x="1040" y="192" text-anchor="end" font-size="14" fill="#2e9e4f"></text>
+
+    <g id="pa-vec-labels"></g>
+    <g id="pa-vec-blocks"></g>
+
+    <!-- Bottom caption -->
+    <text x="152" y="422" font-size="13" opacity=".78">Illustrative 4-cycle pipeline: naive starts 1 scalar add every 4 cycles; independent registers start 1 vector add every cycle.</text>
+  </svg>
+</figure>
+
+<script>
+(function () {
+  const fig = document.currentScript.previousElementSibling;
+  const $ = id => fig.querySelector('#' + id);
+  const q = sel => fig.querySelector('[data-pa="' + sel + '"]');
+
+  let seed = 53;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
+  function roughRect(x, y, w, h, amp = 0.95) {
+    const pts = [];
+    const corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
+    for (let c = 0; c < 4; c++) {
+      const [ax, ay] = corners[c], [bx, by] = corners[c + 1];
+      const n = Math.max(2, Math.round(Math.hypot(bx - ax, by - ay) / 36));
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        pts.push([ax + (bx - ax) * t + rnd() * amp, ay + (by - ay) * t + rnd() * amp]);
+      }
+    }
+    return 'M' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L') + ' Z';
+  }
+
+  const N_CYCLES = 12;
+  const X0 = 152, CW = 74; // 152..1040
+  const COLORS = ['#6a5acd', '#2e9e4f', '#d9822b', '#d9442b'];
+  const REGS = ['v0', 'v1', 'v2', 'v3'];
+
+  // Static headers and vertical cycle grid
+  {
+    let hdr = '', grd = '';
+    for (let c = 0; c < N_CYCLES; c++) {
+      const x = X0 + c * CW;
+      hdr += `<text x="${x + CW / 2}" y="26">c${c + 1}</text>`;
+      grd += `<line x1="${x}" y1="34" x2="${x}" y2="398"/>`;
+    }
+    grd += `<line x1="${X0 + N_CYCLES * CW}" y1="34" x2="${X0 + N_CYCLES * CW}" y2="398"/>`;
+    $('pa-cycles-hdr').innerHTML = hdr;
+    $('pa-grid').innerHTML = grd;
+  }
+
+  // 4-cycle latency blocks
+  const NAIVE_OPS = [
+    { start: 0, dur: 4, label: 'fadd 1  (a + b)' },
+    { start: 4, dur: 4, label: 'fadd 2  (+ c)' },
+    { start: 8, dur: 4, label: 'fadd 3  (+ d)' },
+  ];
+
+  // Clean 1-per-cycle staircase: c1=v0, c2=v1, c3=v2, c4=v3, c5=v0, c6=v1, c7=v2, c8=v3, c9=v0
+  const VEC_OPS = [
+    { row: 0, start: 0, dur: 4, label: 'fadd.4s v0  (4 floats)' },
+    { row: 0, start: 4, dur: 4, label: 'fadd.4s v0  (4 floats)' },
+    { row: 0, start: 8, dur: 4, label: 'fadd.4s v0  (4 floats)' },
+    { row: 1, start: 1, dur: 4, label: 'fadd.4s v1  (4 floats)' },
+    { row: 1, start: 5, dur: 4, label: 'fadd.4s v1  (4 floats)' },
+    { row: 2, start: 2, dur: 4, label: 'fadd.4s v2  (4 floats)' },
+    { row: 2, start: 6, dur: 4, label: 'fadd.4s v2  (4 floats)' },
+    { row: 3, start: 3, dur: 4, label: 'fadd.4s v3  (4 floats)' },
+    { row: 3, start: 7, dur: 4, label: 'fadd.4s v3  (4 floats)' },
+  ];
+
+  // Static labels, dependency arcs, and naive start-slot markers
+  {
+    let vl = '';
+    for (let r = 0; r < 4; r++) {
+      const y = 210 + r * 46;
+      vl += `<text x="138" y="${y + 22}" text-anchor="end" font-size="14" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="${COLORS[r]}">${REGS[r]}</text>`;
+    }
+    $('pa-vec-labels').innerHTML = vl;
+
+    let deps = '';
+    for (let i = 0; i < NAIVE_OPS.length - 1; i++) {
+      const xEnd = X0 + (NAIVE_OPS[i].start + NAIVE_OPS[i].dur) * CW - 4;
+      const xNext = X0 + NAIVE_OPS[i + 1].start * CW + 4;
+      deps += `<path d="M${xEnd - 8},73 Q${(xEnd + xNext) / 2},62 ${xNext + 6},73" marker-end="url(#pa-arr-red)"/>`;
+    }
+    $('pa-naive-deps').innerHTML = deps;
+
+    let starts = '';
+    for (let c = 0; c < N_CYCLES; c++) {
+      const x = X0 + c * CW + 4;
+      const isStart = c % 4 === 0;
+      if (isStart) {
+        starts += `<text x="${x + (CW - 8) / 2}" y="139" text-anchor="middle" font-size="12" fill="#d9442b">start</text>`;
+      } else {
+        starts += `<rect x="${x}" y="121" width="${CW - 8}" height="24" rx="3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="4 4" opacity=".28"/>` +
+                  `<text x="${x + (CW - 8) / 2}" y="137" text-anchor="middle" font-size="11" opacity=".48">wait</text>`;
+      }
+    }
+    $('pa-naive-starts').innerHTML = starts;
+  }
+
+  let cycle = 0;
+  let playing = true;
+  let timer = null;
+
+  function render() {
+    seed = 53;
+    $('pa-col-hl').setAttribute('x', X0 + cycle * CW);
+
+    // Naive blocks
+    let nb = '';
+    let naiveDone = 0;
+    for (const op of NAIVE_OPS) {
+      const x = X0 + op.start * CW + 4;
+      const w = op.dur * CW - 8;
+      const active = cycle >= op.start && cycle < op.start + op.dur;
+      const done = cycle >= op.start + op.dur - 1;
+      if (done) naiveDone += 1;
+      const fillOp = active ? '.34' : done ? '.17' : '.06';
+      const strokeOp = active ? '1' : done ? '.78' : '.32';
+      nb += `<g opacity="${strokeOp}">` +
+            `<rect x="${x}" y="76" width="${w}" height="34" rx="4" fill="#d9442b" fill-opacity="${fillOp}"/>` +
+            `<path d="${roughRect(x, 76, w, 34, 0.9)}" fill="none" stroke="#d9442b" stroke-width="${active ? '2.0' : '1.4'}"/>` +
+            `<text x="${x + w / 2}" y="98" text-anchor="middle" font-size="13">${op.label}</text>` +
+            `</g>`;
+    }
+    $('pa-naive-blocks').innerHTML = nb;
+    $('pa-naive-count').textContent = `cycle ${cycle + 1}: ${naiveDone} float${naiveDone === 1 ? '' : 's'} done`;
+
+    // Vector staircase blocks
+    let vb = '';
+    let vecDone = 0;
+    for (const op of VEC_OPS) {
+      const x = X0 + op.start * CW + 4;
+      const y = 210 + op.row * 46;
+      const w = op.dur * CW - 8;
+      const col = COLORS[op.row];
+      const active = cycle >= op.start && cycle < op.start + op.dur;
+      const done = cycle >= op.start + op.dur - 1;
+      if (done) vecDone += 4;
+      const fillOp = active ? '.34' : done ? '.17' : '.06';
+      const strokeOp = active ? '1' : done ? '.78' : '.32';
+      vb += `<g opacity="${strokeOp}">` +
+            `<rect x="${x}" y="${y}" width="${w}" height="34" rx="4" fill="${col}" fill-opacity="${fillOp}"/>` +
+            `<path d="${roughRect(x, y, w, 34, 0.9)}" fill="none" stroke="${col}" stroke-width="${active ? '2.0' : '1.4'}"/>` +
+            `<text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" font-size="13">${op.label}</text>` +
+            `</g>`;
+    }
+    $('pa-vec-blocks').innerHTML = vb;
+    $('pa-vec-count').textContent = `cycle ${cycle + 1}: ${vecDone} floats done`;
+  }
+
+  const ICON_PLAY = '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4 2.5 L13 8 L4 13.5 Z"/></svg>';
+  const ICON_PAUSE = '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1"/></svg>';
+  const playBtn = q('play');
+
+  function setPlaying(on) {
+    playing = on;
+    playBtn.innerHTML = on ? ICON_PAUSE : ICON_PLAY;
+    playBtn.setAttribute('aria-pressed', on);
+    if (timer) { clearInterval(timer); timer = null; }
+    if (on) {
+      timer = setInterval(() => {
+        cycle = (cycle + 1) % N_CYCLES;
+        render();
+      }, 900);
+    }
+  }
+
+  playBtn.addEventListener('click', () => setPlaying(!playing));
+  q('prev').addEventListener('click', () => { setPlaying(false); cycle = (cycle - 1 + N_CYCLES) % N_CYCLES; render(); });
+  q('next').addEventListener('click', () => { setPlaying(false); cycle = (cycle + 1) % N_CYCLES; render(); });
+  q('reset').addEventListener('click', () => { setPlaying(false); cycle = 0; render(); });
+
+  render();
+  setPlaying(true);
+})();
+</script>
