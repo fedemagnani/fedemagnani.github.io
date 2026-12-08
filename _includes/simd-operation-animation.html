@@ -1,0 +1,465 @@
+<!-- SIMD 4-lane NEON dot product walkthrough with synchronized aarch64 assembly.
+     Self-contained: inline SVG + vanilla JS, no dependencies.
+     Font: Excalifont (Excalidraw's hand-drawn face, OFL), served locally first with unpkg/Virgil fallbacks. -->
+<style>
+  @font-face { font-family: "Excalifont"; font-display: swap;
+    src: url("{{ site.baseurl }}/assets/fonts/Excalifont-Regular-latin.woff2") format("woff2"),
+         url("https://unpkg.com/@excalidraw/excalidraw@0.18.1/dist/prod/fonts/Excalifont/Excalifont-Regular-a88b72a24fb54c9f94e3b5fdaa7481c9.woff2") format("woff2");
+    unicode-range: U+20-7E, U+A0-FF, U+2013-2014, U+2018-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20AC, U+2122, U+2212; }
+  @font-face { font-family: "Excalifont"; font-display: swap;
+    src: url("{{ site.baseurl }}/assets/fonts/Excalifont-Regular-greek.woff2") format("woff2"),
+         url("https://unpkg.com/@excalidraw/excalidraw@0.18.1/dist/prod/fonts/Excalifont/Excalifont-Regular-41b173a47b57366892116a575a43e2b6.woff2") format("woff2");
+    unicode-range: U+37E, U+384-38A, U+38C, U+38E-3A1, U+3A3-3CE; }
+  @font-face { font-family: "Virgil"; font-display: swap;
+    src: url("https://unpkg.com/@excalidraw/excalidraw@0.18.1/dist/prod/fonts/Virgil/Virgil-Regular.woff2") format("woff2"); }
+  .simd-anim { font-family: "Excalifont", "Virgil", "Segoe Print", "Comic Sans MS", cursive; font-size: 15px; line-height: 1.3; margin: 1.6em 0; }
+  .simd-anim .sa-bar { display: flex; gap: .55em; align-items: center; justify-content: center; flex-wrap: wrap; margin-bottom: .65em; }
+  .simd-anim .sa-btn { height: 2em; min-width: 2em; padding: 0 .55em; cursor: pointer; background: transparent; color: inherit; font: inherit; line-height: 1;
+    border: 1.6px solid currentColor; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; display: inline-flex; align-items: center; justify-content: center; gap: .3em; }
+  .simd-anim .sa-btn:hover { background: rgba(127,127,127,.12); }
+  .simd-anim .sa-btn svg { width: 1em; height: 1em; }
+  .simd-anim .sa-asm-line { cursor: pointer; }
+  .simd-anim .sa-asm-line:hover rect { fill: rgba(127,127,127,.10); }
+</style>
+
+<figure class="simd-anim">
+  <div class="sa-bar">
+    <button type="button" class="sa-btn" data-sa="play" aria-label="play/pause"></button>
+    <button type="button" class="sa-btn" data-sa="prev" aria-label="previous step">&larr;</button>
+    <button type="button" class="sa-btn" data-sa="next" aria-label="next step">&rarr;</button>
+    <button type="button" class="sa-btn" data-sa="reset" aria-label="reset">&#8634;</button>
+  </div>
+
+  <svg data-sa="svg" viewBox="0 0 1070 460" xmlns="http://www.w3.org/2000/svg" style="width:100%; height:auto; display:block; font-family:inherit; color:inherit; fill:currentColor; user-select:none;">
+    <defs>
+      <filter id="sa-rough" x="-5%" y="-5%" width="110%" height="110%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.016" numOctaves="2" seed="13" result="n"/>
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <marker id="sa-arr" viewBox="0 0 12 12" refX="9.5" refY="6" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M2.5,2.5 L9.5,6 L2.5,9.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </marker>
+      <marker id="sa-arr-0" viewBox="0 0 12 12" refX="9.5" refY="6" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M2.5,2.5 L9.5,6 L2.5,9.5" fill="none" stroke="#6a5acd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </marker>
+      <marker id="sa-arr-1" viewBox="0 0 12 12" refX="9.5" refY="6" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M2.5,2.5 L9.5,6 L2.5,9.5" fill="none" stroke="#2e9e4f" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </marker>
+      <marker id="sa-arr-2" viewBox="0 0 12 12" refX="9.5" refY="6" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M2.5,2.5 L9.5,6 L2.5,9.5" fill="none" stroke="#d9822b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </marker>
+      <marker id="sa-arr-3" viewBox="0 0 12 12" refX="9.5" refY="6" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M2.5,2.5 L9.5,6 L2.5,9.5" fill="none" stroke="#d9442b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </marker>
+    </defs>
+
+    <!-- ===== Left panel: Memory slices -> 128-bit NEON vector registers -> scalar result ===== -->
+    <g id="sa-left">
+      <text x="196" y="24" text-anchor="middle" font-size="14" opacity=".82">a: &amp;[f32] in memory</text>
+      <text x="528" y="24" text-anchor="middle" font-size="14" opacity=".82">b: &amp;[f32] in memory</text>
+
+      <!-- Side-by-side memory arrays a[0..8] and b[0..8] -->
+      <g id="sa-mem-fills"></g>
+      <g id="sa-mem-frames" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"></g>
+      <g id="sa-mem-vals" font-size="13" text-anchor="middle"></g>
+      <g id="sa-mem-bracket" filter="url(#sa-rough)" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></g>
+
+      <!-- Load arrow (memory chunk -> v1 or v2) -->
+      <g id="sa-load-arrows" filter="url(#sa-rough)" fill="none" stroke-width="1.8" stroke-linecap="round"></g>
+      <text id="sa-load-label" font-size="12" opacity=".8"></text>
+
+      <!-- Lane headers above v1 -->
+      <g id="sa-lane-headers" font-size="12" text-anchor="middle" opacity=".76"></g>
+
+      <!-- Vector registers v1, v2, v3, v0 -->
+      <g id="sa-reg-labels"></g>
+      <g id="sa-reg-fills"></g>
+      <g id="sa-reg-frames" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></g>
+      <g id="sa-reg-vals" font-size="15" text-anchor="middle"></g>
+
+      <!-- Vertical SIMD op connectors: mul (v1, v2 -> v3) and add (v3 + v0 -> v0) -->
+      <g id="sa-mul-ops"></g>
+      <g id="sa-add-ops"></g>
+
+      <!-- Horizontal reduction connectors: v0[0..3] -> s0 -->
+      <g id="sa-horiz-ops"></g>
+
+      <!-- Scalar output register s0 -->
+      <g id="sa-scalar">
+        <text x="290" y="427" text-anchor="end" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">s0</text>
+        <text x="290" y="442" text-anchor="end" font-size="11" opacity=".68">32-bit scalar</text>
+        <g id="sa-s0-fill"></g>
+        <g id="sa-s0-frame" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></g>
+        <text id="sa-s0-val" x="368" y="431" text-anchor="middle" font-size="16"></text>
+      </g>
+    </g>
+
+    <!-- ===== Right panel: Tiny aarch64 NEON assembly listing ===== -->
+    <g id="sa-right">
+      <text x="885" y="34" text-anchor="middle" font-size="16">aarch64 NEON assembly</text>
+      <g id="sa-asm-frame" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></g>
+
+      <!-- Active instruction highlight bar + pointer -->
+      <g id="sa-asm-hl" filter="url(#sa-rough)">
+        <rect id="sa-hl-rect" x="726" y="54" width="318" height="25" rx="4" fill="#d9822b" fill-opacity=".22" stroke="#d9822b" stroke-width="1.3"/>
+        <path id="sa-hl-ptr" d="M706,66.5 L719,66.5" stroke="#d9822b" stroke-width="2.2" stroke-linecap="round" marker-end="url(#sa-arr-2)"/>
+      </g>
+
+      <!-- Clickable assembly lines -->
+      <g id="sa-asm-lines" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5"></g>
+
+      <!-- Step explanation card below assembly -->
+      <g id="sa-note-frame" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4" opacity=".5" stroke-linecap="round"></g>
+      <text id="sa-note-tag" x="734" y="362" font-size="13" fill="#d9822b"></text>
+      <text id="sa-note-l1" x="734" y="386" font-size="14"></text>
+      <text id="sa-note-l2" x="734" y="407" font-size="14" opacity=".84"></text>
+    </g>
+  </svg>
+</figure>
+
+<script>
+(function () {
+  const fig = document.currentScript.previousElementSibling;
+  const $ = id => fig.querySelector('#' + id);
+  const q = sel => fig.querySelector('[data-sa="' + sel + '"]');
+
+  // Deterministic hand-jittered geometry (keeps thin strokes crisp, Excalidraw-style)
+  let seed = 37;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
+  function roughRect(x, y, w, h, amp = 1.15) {
+    const pts = [];
+    const corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
+    for (let c = 0; c < 4; c++) {
+      const [ax, ay] = corners[c], [bx, by] = corners[c + 1];
+      const n = Math.max(2, Math.round(Math.hypot(bx - ax, by - ay) / 34));
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        pts.push([ax + (bx - ax) * t + rnd() * amp, ay + (by - ay) * t + rnd() * amp]);
+      }
+    }
+    return 'M' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L') + ' Z';
+  }
+  function roughLine(x1, y1, x2, y2, amp = 1.0) {
+    const n = Math.max(2, Math.round(Math.hypot(x2 - x1, y2 - y1) / 32));
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      pts.push([x1 + (x2 - x1) * t + rnd() * amp, y1 + (y2 - y1) * t + rnd() * amp]);
+    }
+    return 'M' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L');
+  }
+
+  const COLORS = ['#6a5acd', '#2e9e4f', '#d9822b', '#d9442b'];
+  const A = [1, 2, 3, 4, 5, 6, 7, 8];
+  const B = [2, 1, 0.5, 3, 1, 2, 0.5, 1];
+  const fmt = v => (v === null ? '' : Number.isInteger(v) ? String(v) : v.toFixed(1));
+
+  // Geometry constants
+  const MEM_AX = 44, MEM_BX = 376, MEM_W = 38, MEM_H = 30, MEM_Y = 34; // a: 44..348, b: 376..680
+  const REG_X = 148, LANE_W = 110, REG_H = 34; // 4 * 110 = 440 (148..588), center = 368
+  const REG_Y = { v1: 124, v2: 168, v3: 244, v0: 320 };
+
+  // Assembly lines (index -> display text + step to jump to on click)
+  const ASM = [
+    { text: '  movi.2d  v0, #0',         jump: 0 },
+    { text: 'L1:',                        jump: 1, label: true },
+    { text: '  ldr      q1, [x0], #16',   jump: 1 },
+    { text: '  ldr      q2, [x1], #16',   jump: 2 },
+    { text: '  fmul.4s  v3, v1, v2',      jump: 3 },
+    { text: '  fadd.4s  v0, v0, v3',      jump: 4 },
+    { text: '  subs     x9, x9, #1',      jump: 5 },
+    { text: '  b.ne     L1',              jump: 5 },
+    { text: '; horizontal epilogue',      jump: 10, comment: true },
+    { text: '  fadd     s0, v0[0..3]',    jump: 10 },
+  ];
+
+  // Execution trace for 2 chunks (8 elements) + horizontal reduction
+  const STEPS = [
+    {
+      asm: 0, chunk: -1, op: 'init',
+      v1: [null, null, null, null], v2: [null, null, null, null], v3: [null, null, null, null], v0: [0, 0, 0, 0], s0: null,
+      tag: 'init accumulator', l1: 'Zero all 4 lanes of v0 at once', l2: 'v0 holds 4 independent running sums.'
+    },
+    {
+      asm: 2, chunk: 0, op: 'load-a',
+      v1: [1, 2, 3, 4], v2: [null, null, null, null], v3: [null, null, null, null], v0: [0, 0, 0, 0], s0: null,
+      tag: 'vector load (16 bytes)', l1: 'Load a[0..4] into v1 in 1 instruction', l2: 'Pointer x0 advances by 16 bytes.'
+    },
+    {
+      asm: 3, chunk: 0, op: 'load-b',
+      v1: [1, 2, 3, 4], v2: [2, 1, 0.5, 3], v3: [null, null, null, null], v0: [0, 0, 0, 0], s0: null,
+      tag: 'vector load (16 bytes)', l1: 'Load b[0..4] into v2 in 1 instruction', l2: 'Pointer x1 advances by 16 bytes.'
+    },
+    {
+      asm: 4, chunk: 0, op: 'mul',
+      v1: [1, 2, 3, 4], v2: [2, 1, 0.5, 3], v3: [2, 2, 1.5, 12], v0: [0, 0, 0, 0], s0: null,
+      tag: 'vertical SIMD multiply', l1: '4 f32 products in 1 instruction', l2: 'Lane i multiplies v1[i] * v2[i].'
+    },
+    {
+      asm: 5, chunk: 0, op: 'add',
+      v1: [1, 2, 3, 4], v2: [2, 1, 0.5, 3], v3: [2, 2, 1.5, 12], v0: [2, 2, 1.5, 12], s0: null,
+      tag: 'vertical SIMD add', l1: '4 f32 additions in 1 instruction', l2: 'Each lane updates its own partial sum.'
+    },
+    {
+      asm: 7, chunk: 0, op: 'loop',
+      v1: [1, 2, 3, 4], v2: [2, 1, 0.5, 3], v3: [2, 2, 1.5, 12], v0: [2, 2, 1.5, 12], s0: null,
+      tag: 'loop control', l1: 'Decrement chunk counter, jump to L1', l2: '1 chunk left: a[4..8] and b[4..8].'
+    },
+    {
+      asm: 2, chunk: 1, op: 'load-a',
+      v1: [5, 6, 7, 8], v2: [2, 1, 0.5, 3], v3: [2, 2, 1.5, 12], v0: [2, 2, 1.5, 12], s0: null,
+      tag: 'vector load (16 bytes)', l1: 'Load next chunk a[4..8] into v1', l2: 'All 4 floats arrive in one load.'
+    },
+    {
+      asm: 3, chunk: 1, op: 'load-b',
+      v1: [5, 6, 7, 8], v2: [1, 2, 0.5, 1], v3: [2, 2, 1.5, 12], v0: [2, 2, 1.5, 12], s0: null,
+      tag: 'vector load (16 bytes)', l1: 'Load next chunk b[4..8] into v2', l2: 'Ready for the second vertical pass.'
+    },
+    {
+      asm: 4, chunk: 1, op: 'mul',
+      v1: [5, 6, 7, 8], v2: [1, 2, 0.5, 1], v3: [5, 12, 3.5, 8], v0: [2, 2, 1.5, 12], s0: null,
+      tag: 'vertical SIMD multiply', l1: '4 more f32 products in parallel', l2: 'v3 = [5, 12, 3.5, 8].'
+    },
+    {
+      asm: 5, chunk: 1, op: 'add',
+      v1: [5, 6, 7, 8], v2: [1, 2, 0.5, 1], v3: [5, 12, 3.5, 8], v0: [7, 14, 5, 20], s0: null,
+      tag: 'vertical SIMD add', l1: 'Accumulate into v0 lane by lane', l2: 'v0 = [7, 14, 5, 20] (still vertical).'
+    },
+    {
+      asm: 9, chunk: -1, op: 'horiz',
+      v1: [5, 6, 7, 8], v2: [1, 2, 0.5, 1], v3: [5, 12, 3.5, 8], v0: [7, 14, 5, 20], s0: 46,
+      tag: 'horizontal reduction (once)', l1: 'Collapse v0[0..3] into scalar s0', l2: '7 + 14 + 5 + 20 = 46, paid only once.'
+    },
+  ];
+
+  // ---------- Build static sketched frames ----------
+  {
+    let mf = '', mv = '';
+    for (let i = 0; i < 8; i++) {
+      const xa = MEM_AX + i * MEM_W;
+      const xb = MEM_BX + i * MEM_W;
+      mf += `<path d="${roughRect(xa, MEM_Y, MEM_W, MEM_H, 0.85)}"/>`;
+      mf += `<path d="${roughRect(xb, MEM_Y, MEM_W, MEM_H, 0.85)}"/>`;
+      mv += `<text x="${xa + MEM_W / 2}" y="${MEM_Y + 20}">${fmt(A[i])}</text>`;
+      mv += `<text x="${xb + MEM_W / 2}" y="${MEM_Y + 20}">${fmt(B[i])}</text>`;
+    }
+    $('sa-mem-frames').innerHTML = mf;
+    $('sa-mem-vals').innerHTML = mv;
+
+    let lh = '';
+    for (let l = 0; l < 4; l++) {
+      lh += `<text x="${REG_X + l * LANE_W + LANE_W / 2}" y="116" fill="${COLORS[l]}">lane ${l}</text>`;
+    }
+    $('sa-lane-headers').innerHTML = lh;
+
+    const regMeta = [
+      { id: 'v1', name: 'v1', sub: 'a chunk' },
+      { id: 'v2', name: 'v2', sub: 'b chunk' },
+      { id: 'v3', name: 'v3', sub: 'v1 * v2' },
+      { id: 'v0', name: 'v0', sub: 'acc (128b)' },
+    ];
+    let rl = '', rf = '';
+    for (const r of regMeta) {
+      const y = REG_Y[r.id];
+      rl += `<text x="${REG_X - 14}" y="${y + 18}" text-anchor="end" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${r.name}</text>`;
+      rl += `<text x="${REG_X - 14}" y="${y + 32}" text-anchor="end" font-size="11" opacity=".68">${r.sub}</text>`;
+      rf += `<path d="${roughRect(REG_X, y, LANE_W * 4, REG_H, 1.1)}"/>`;
+      for (let l = 1; l < 4; l++) {
+        const lx = REG_X + l * LANE_W;
+        rf += `<path d="${roughLine(lx, y, lx, y + REG_H, 0.7)}" opacity=".55"/>`;
+      }
+    }
+    $('sa-reg-labels').innerHTML = rl;
+    $('sa-reg-frames').innerHTML = rf;
+    $('sa-s0-frame').innerHTML = `<path d="${roughRect(304, 408, 128, 34, 1.1)}"/>`;
+
+    // Assembly box + explanation box
+    $('sa-asm-frame').innerHTML = `<path d="${roughRect(720, 46, 330, 286, 1.4)}"/>`;
+    $('sa-note-frame').innerHTML = `<path d="${roughRect(720, 342, 330, 82, 1.2)}"/>`;
+
+    let al = '';
+    ASM.forEach((line, idx) => {
+      const y = 58 + idx * 26;
+      const cls = line.label || line.comment ? '' : 'sa-asm-line';
+      const op = line.comment ? '.55' : line.label ? '.78' : '1';
+      al += `<g class="${cls}" data-asm-jump="${line.jump}" opacity="${op}">` +
+            `<rect x="726" y="${y - 4}" width="318" height="24" rx="3" fill="transparent"/>` +
+            `<text x="734" y="${y + 13}">${line.text}</text></g>`;
+    });
+    $('sa-asm-lines').innerHTML = al;
+    $('sa-asm-lines').querySelectorAll('.sa-asm-line').forEach(el => {
+      el.addEventListener('click', () => { setPlaying(false); step = +el.dataset.asmJump; render(); });
+    });
+  }
+
+  // ---------- Dynamic render per step ----------
+  let step = 0;
+  let playing = true;
+  let timer = null;
+
+  function render() {
+    const s = STEPS[step];
+
+    // Memory highlights for active chunk
+    let mfills = '', mbr = '';
+    if (s.chunk >= 0) {
+      const start = s.chunk * 4;
+      const ax = MEM_AX + start * MEM_W;
+      const bx = MEM_BX + start * MEM_W;
+      const activeA = s.op === 'load-a', activeB = s.op === 'load-b';
+      for (let l = 0; l < 4; l++) {
+        const cax = MEM_AX + (start + l) * MEM_W;
+        const cbx = MEM_BX + (start + l) * MEM_W;
+        mfills += `<rect x="${cax + 2}" y="${MEM_Y + 2}" width="${MEM_W - 4}" height="${MEM_H - 4}" rx="3" fill="${COLORS[l]}" fill-opacity="${activeA ? '.30' : '.11'}"/>`;
+        mfills += `<rect x="${cbx + 2}" y="${MEM_Y + 2}" width="${MEM_W - 4}" height="${MEM_H - 4}" rx="3" fill="${COLORS[l]}" fill-opacity="${activeB ? '.30' : '.11'}"/>`;
+      }
+      mbr += `<rect x="${ax - 2}" y="${MEM_Y - 2}" width="${MEM_W * 4 + 4}" height="${MEM_H + 4}" rx="4" stroke-dasharray="${activeA ? '' : '4 4'}" opacity="${activeA ? '.92' : '.4'}"/>`;
+      mbr += `<rect x="${bx - 2}" y="${MEM_Y - 2}" width="${MEM_W * 4 + 4}" height="${MEM_H + 4}" rx="4" stroke-dasharray="${activeB ? '' : '4 4'}" opacity="${activeB ? '.92' : '.4'}"/>`;
+    }
+    $('sa-mem-fills').innerHTML = mfills;
+    $('sa-mem-bracket').innerHTML = mbr;
+
+    // Load arrow from active memory chunk into v1 or v2
+    let la = '';
+    const loadLbl = $('sa-load-label');
+    if (s.op === 'load-a') {
+      const srcX = MEM_AX + (s.chunk * 4 + 2) * MEM_W;
+      const srcY = MEM_Y + MEM_H + 3;
+      const dstX = REG_X + LANE_W * 1.1;
+      const dstY = REG_Y.v1 - 18;
+      la = `<path d="M${srcX},${srcY} C${srcX},${srcY + 22} ${dstX},${dstY - 22} ${dstX},${dstY}" stroke="currentColor" marker-end="url(#sa-arr)"/>`;
+      loadLbl.setAttribute('x', Math.min(srcX, dstX) - 4);
+      loadLbl.setAttribute('y', srcY + 23);
+      loadLbl.setAttribute('text-anchor', 'end');
+      loadLbl.textContent = '16 bytes';
+    } else if (s.op === 'load-b') {
+      const srcX = MEM_BX + (s.chunk * 4 + 2) * MEM_W;
+      const srcY = MEM_Y + MEM_H + 3;
+      const sideX = 628;
+      const dstY = REG_Y.v2 + REG_H / 2;
+      la = `<path d="M${srcX},${srcY} C${srcX},${srcY + 34} ${sideX},${srcY + 28} ${sideX},${dstY} L${REG_X + LANE_W * 4 + 6},${dstY}" stroke="currentColor" marker-end="url(#sa-arr)"/>`;
+      loadLbl.setAttribute('x', sideX + 8);
+      loadLbl.setAttribute('y', REG_Y.v1 + 26);
+      loadLbl.setAttribute('text-anchor', 'start');
+      loadLbl.textContent = '16 bytes';
+    } else {
+      loadLbl.textContent = '';
+    }
+    $('sa-load-arrows').innerHTML = la;
+
+    // Register fills and values
+    let rfills = '', rvals = '';
+    const regs = ['v1', 'v2', 'v3', 'v0'];
+    const hotReg = s.op === 'load-a' ? 'v1' : s.op === 'load-b' ? 'v2' : s.op === 'mul' ? 'v3' : (s.op === 'add' || s.op === 'init') ? 'v0' : '';
+    for (const r of regs) {
+      const y = REG_Y[r];
+      const vals = s[r];
+      for (let l = 0; l < 4; l++) {
+        const lx = REG_X + l * LANE_W;
+        const hasVal = vals[l] !== null;
+        const alpha = !hasVal ? '0' : (r === hotReg ? '.28' : '.11');
+        if (hasVal) {
+          rfills += `<rect x="${lx + 2}" y="${y + 2}" width="${LANE_W - 4}" height="${REG_H - 4}" rx="3" fill="${COLORS[l]}" fill-opacity="${alpha}"/>`;
+        }
+        rvals += `<text x="${lx + LANE_W / 2}" y="${y + 22}" opacity="${hasVal ? '1' : '.32'}">${hasVal ? fmt(vals[l]) : '·'}</text>`;
+      }
+    }
+    $('sa-reg-fills').innerHTML = rfills;
+    $('sa-reg-vals').innerHTML = rvals;
+
+    // Vertical multiply connectors (between v2 bottom and v3 top, split cleanly around × glyph)
+    let mulHtml = '';
+    const mulOn = s.op === 'mul';
+    const mulMid = (REG_Y.v2 + REG_H + REG_Y.v3) / 2;
+    for (let l = 0; l < 4; l++) {
+      const cx = REG_X + l * LANE_W + LANE_W / 2;
+      const op = mulOn ? '1' : '.18';
+      const sw = mulOn ? '2.1' : '1.2';
+      mulHtml += `<g opacity="${op}">` +
+        `<line x1="${cx}" y1="${REG_Y.v2 + REG_H + 3}" x2="${cx}" y2="${mulMid - 9}" stroke="${COLORS[l]}" stroke-width="${sw}" stroke-linecap="round"/>` +
+        `<text x="${cx}" y="${mulMid + 5}" text-anchor="middle" font-size="16" fill="${COLORS[l]}">×</text>` +
+        `<line x1="${cx}" y1="${mulMid + 9}" x2="${cx}" y2="${REG_Y.v3 - 5}" stroke="${COLORS[l]}" stroke-width="${sw}" stroke-linecap="round" marker-end="url(#sa-arr-${l})"/>` +
+        `</g>`;
+    }
+    if (mulOn) {
+      mulHtml += `<text x="${REG_X + LANE_W * 4 + 12}" y="${mulMid + 5}" font-size="12.5" opacity=".82">4 lanes at once</text>`;
+    }
+    $('sa-mul-ops').innerHTML = mulHtml;
+
+    // Vertical add connectors (between v3 bottom and v0 top, split cleanly around + glyph)
+    let addHtml = '';
+    const addOn = s.op === 'add';
+    const addMid = (REG_Y.v3 + REG_H + REG_Y.v0) / 2;
+    for (let l = 0; l < 4; l++) {
+      const cx = REG_X + l * LANE_W + LANE_W / 2;
+      const op = addOn ? '1' : '.18';
+      const sw = addOn ? '2.1' : '1.2';
+      addHtml += `<g opacity="${op}">` +
+        `<line x1="${cx}" y1="${REG_Y.v3 + REG_H + 3}" x2="${cx}" y2="${addMid - 9}" stroke="${COLORS[l]}" stroke-width="${sw}" stroke-linecap="round"/>` +
+        `<text x="${cx}" y="${addMid + 5}" text-anchor="middle" font-size="16" fill="${COLORS[l]}">+</text>` +
+        `<line x1="${cx}" y1="${addMid + 9}" x2="${cx}" y2="${REG_Y.v0 - 5}" stroke="${COLORS[l]}" stroke-width="${sw}" stroke-linecap="round" marker-end="url(#sa-arr-${l})"/>` +
+        `</g>`;
+    }
+    if (addOn) {
+      addHtml += `<text x="${REG_X + LANE_W * 4 + 12}" y="${addMid + 5}" font-size="12.5" opacity=".82">vertical add</text>`;
+    }
+    $('sa-add-ops').innerHTML = addHtml;
+
+    // Horizontal reduction connectors (v0[0..3] -> s0)
+    const horizOn = s.op === 'horiz';
+    let hHtml = '';
+    for (let l = 0; l < 4; l++) {
+      const sx = REG_X + l * LANE_W + LANE_W / 2;
+      const sy = REG_Y.v0 + REG_H + 3;
+      const tx = 332 + l * 24;
+      const ty = 404;
+      hHtml += `<path d="M${sx},${sy} C${sx},${sy + 26} ${tx},${ty - 20} ${tx},${ty}" fill="none" stroke="${COLORS[l]}" stroke-width="${horizOn ? '2.0' : '1.2'}" opacity="${horizOn ? '.95' : '.15'}" marker-end="url(#sa-arr-${l})"/>`;
+    }
+    if (horizOn) {
+      hHtml += `<text x="454" y="394" font-size="12.5" opacity=".85">horizontal sum (once)</text>`;
+    }
+    $('sa-horiz-ops').innerHTML = hHtml;
+
+    // Scalar s0
+    $('sa-s0-fill').innerHTML = s.s0 !== null
+      ? `<rect x="306" y="410" width="124" height="30" rx="3" fill="#2e9e4f" fill-opacity=".24"/>`
+      : '';
+    $('sa-s0-val').textContent = s.s0 !== null ? fmt(s.s0) : '·';
+    $('sa-s0-val').setAttribute('opacity', s.s0 !== null ? '1' : '.35');
+
+    // Assembly highlight bar + explanation
+    const hy = 54 + s.asm * 26;
+    $('sa-hl-rect').setAttribute('y', hy);
+    $('sa-hl-ptr').setAttribute('d', `M706,${hy + 12.5} L719,${hy + 12.5}`);
+    $('sa-note-tag').textContent = s.tag;
+    $('sa-note-l1').textContent = s.l1;
+    $('sa-note-l2').textContent = s.l2;
+  }
+
+  // ---------- Controls ----------
+  const ICON_PLAY = '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4 2.5 L13 8 L4 13.5 Z"/></svg>';
+  const ICON_PAUSE = '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1"/></svg>';
+  const playBtn = q('play');
+
+  function setPlaying(on) {
+    playing = on;
+    playBtn.innerHTML = on ? ICON_PAUSE : ICON_PLAY;
+    playBtn.setAttribute('aria-pressed', on);
+    if (timer) { clearInterval(timer); timer = null; }
+    if (on) {
+      timer = setInterval(() => {
+        step = (step + 1) % STEPS.length;
+        render();
+      }, 1750);
+    }
+  }
+
+  playBtn.addEventListener('click', () => setPlaying(!playing));
+  q('prev').addEventListener('click', () => { setPlaying(false); step = (step - 1 + STEPS.length) % STEPS.length; render(); });
+  q('next').addEventListener('click', () => { setPlaying(false); step = (step + 1) % STEPS.length; render(); });
+  q('reset').addEventListener('click', () => { setPlaying(false); step = 0; render(); });
+
+  render();
+  setPlaying(true);
+})();
+</script>
