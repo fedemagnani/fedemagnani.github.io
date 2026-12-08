@@ -160,3 +160,32 @@ L1:
 We only fall back to left-to-right scalar additions outside the hot loop: once for the small remainder slice that did not fill a chunk, and once at the very end to fold the lanes of `v0` through `v3` horizontally into a single `f32`.
 
 That explains why the ugly kernel vectorizes, and leaves one puzzle behind. A NEON register fits only four `f32` values, which should buy at most a 4x speedup, yet our `LANES = 16` kernel runs almost 12x faster. Where does the rest come from?
+
+## Dependency chains and CPU pipelining
+
+Modern CPU cores do not wait for one instruction to finish before starting the next. Like an assembly line, **CPU pipelining** splits each instruction into stages so the core can start a new instruction every cycle while earlier ones are still in flight. A core also has multiple execution units, so it can even start several independent instructions in the very same cycle.
+
+This breaks down whenever one instruction needs the result of the one right before it. That sequence is called a **dependency chain**. Look back at the [naive assembly](#naive-asm). All 16 scalar `fadd` instructions write into the same register `s0`, creating one long dependency chain. Every addition has to wait for the previous one to finish before it can begin, so the pipeline sits idle and wastes cycles. On an Apple M4 Pro running around 4.5 GHz, a 2-cycle `fadd` latency retires one element every two cycles, capping throughput near 4.5 GFLOP/s, right where our naive kernel landed.
+
+Now look back at the [`LANES = 16` assembly](#lanes-asm). Instead of piling everything into one register, LLVM accumulates into four separate vector registers, `v0` through `v3`. Because each register is independent, the core does not have to wait for `v0` to finish before working on `v1`, `v2`, and `v3`. It can pipeline them back to back and even issue multiple vector accumulations in the same cycle, keeping the execution units busy.
+
+In general, the more independent accumulators we keep in flight, the more work the CPU can overlap at once. That benefit has a hard ceiling, though. Once the execution units are fed fast enough, the memory subsystem can still stream only so many bytes per second, and throughput flattens right against the [roofline formula](#roofline-formula). Push the accumulator count even further and the CPU runs short of free vector registers, forcing LLVM to spill registers to the stack.
+
+Before looking at the numbers, it helps to separate two terms in our [`LANES` kernel](#lanes-kernel). `LANES` is the total number of partial sums in `acc`. Since one 128-bit NEON register holds four `f32` values, the number of **vector accumulators** (and therefore independent dependency chains) is `LANES / 4`. With `LANES = 16`, those 16 partial sums live across four vector registers, `v0` through `v3`.
+
+Here is how the kernel scales on an Apple M4 Pro across different values of `LANES`, measured in GFLOP/s:
+
+| Kernel | Vector accumulators (`LANES / 4`) | `k = 64` | `k = 1280` | `k = 5120` | Speedup at `5120` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Naive | scalar | 5.7 | 3.7 | 4.2 | 1.0x |
+| `LANES = 4` | 1 | 10.9 | 10.5 | 10.3 | 2.4x |
+| `LANES = 8` | 2 | 38.4 | 31.4 | 27.6 | 6.5x |
+| `LANES = 16` | 4 | 32.1 | 46.3 | 49.7 | 11.7x |
+| `LANES = 32` | 8 | 21.5 | 40.2 | 48.0 | 11.3x |
+| `LANES = 64` | 16 | 10.9 | 24.7 | 27.7 | 6.5x |
+
+- **`LANES = 8` to `16`:** throughput at `k = 5120` nearly doubles from 27.6 to 49.7 GFLOP/s purely from pipelining four vector accumulators instead of two.
+- **`LANES = 32` and `64`:** throughput plateaus against the L1 bandwidth roof (~200 GB/s), then drops to 27.7 GFLOP/s as 16 live vector accumulators spill registers to the stack.
+- **Short vectors (`k = 64`):** `LANES = 8` wins because the fixed cost of folding extra lanes horizontally at the end outweighs the loop speedup.
+
+The ugly dot product is therefore not a workaround for slow Rust iterators. It simply tells LLVM two things IEEE 754 stops it from deciding on its own: that it may split one sum across parallel lanes, and how many independent chains to keep in flight.
