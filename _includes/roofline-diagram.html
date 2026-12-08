@@ -63,11 +63,11 @@
     <text x="252" y="152" text-anchor="middle" font-size="14" transform="rotate(-18.4 252 152)" fill="#d9822b">L1 roof (~200 GB/s)</text>
     <text x="752" y="60" text-anchor="middle" font-size="14" fill="#6a5acd">Peak compute</text>
 
-    <!-- Upward arrow from Naive (4.2 GFLOP/s, y=277.2) to LANES=16 (49.7 GFLOP/s, y=134.6) -->
+    <!-- Upward arrow from Naive (4.2 GFLOP/s, y=277.2) to TOT_LANES=16 (49.7 GFLOP/s, y=134.6) -->
     <g filter="url(#rf-rough)">
       <line x1="360" y1="267" x2="360" y2="147" stroke="#2e9e4f" stroke-width="2.4" stroke-linecap="round" marker-end="url(#rf-arr-green)"/>
     </g>
-    <text x="374" y="212" font-size="15" fill="#2e9e4f">~12x</text>
+    <text x="374" y="212" font-size="15" fill="#2e9e4f">11.7x</text>
 
     <!-- Measured dots -->
     <g filter="url(#rf-rough)">
@@ -76,8 +76,8 @@
     </g>
 
     <!-- Clean, non-overlapping point labels -->
-    <text x="378" y="282" font-size="14.5" fill="#d9442b">Naive (4.2 GFLOP/s)</text>
-    <text x="378" y="154" font-size="14.5" fill="#2e9e4f">LANES = 16 (49.7 GFLOP/s)</text>
+    <text x="378" y="282" font-size="14.5" fill="#d9442b">TOT_LANES = 1 (naive): 4.2 GFLOP/s</text>
+    <text x="378" y="154" font-size="14.5" fill="#2e9e4f">TOT_LANES = 16: 49.7 GFLOP/s</text>
   </svg>
 </figure>
 
