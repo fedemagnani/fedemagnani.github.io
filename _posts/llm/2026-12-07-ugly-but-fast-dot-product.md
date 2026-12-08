@@ -15,6 +15,8 @@ Because of this, when people write CPU matrix multiplication kernels, they often
 
 In its simplest form, a Rust dot product looks like this:
 
+<a id="naive-kernel"></a>
+
 ```rust
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
@@ -24,6 +26,8 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 Benchmarked on two 5,120-element `f32` slices on an Apple M4 Pro, this runs at about **4.2 GFLOP/s**. We will look closely at what GFLOP/s means in a moment; for now, just read it as a measure of speed.
 
 Now replace that one-liner with a much uglier version of the same math:
+
+<a id="lanes-kernel"></a>
 
 ```rust
 fn dot<const LANES: usize>(a: &[f32], b: &[f32]) -> f32 {
@@ -71,11 +75,13 @@ No matter how large $$N$$ gets, this ratio stays flat at `0.25 FLOP/byte`, makin
 
 Multiply arithmetic intensity ($$\text{FLOP/byte}$$) by memory bandwidth ($$\text{GB/s}$$) and you get the highest floating-point rate the memory system can sustain, measured in **GFLOP/s**. Together with the CPU's peak compute speed, this gives the **roofline model**:
 
+<a id="roofline-formula"></a>
+
 $$
 \text{Throughput (GFLOP/s)} \le \min\!\big(\text{Peak Compute},\; \text{Bandwidth (GB/s)} \times \text{Arithmetic Intensity (FLOP/byte)}\big)
 $$
 
-We can also read that formula backwards to check how much of the hardware we are actually using. At 4.2 GFLOP/s and 0.25 FLOP/byte, the naive dot product is effectively streaming data at only **~16.8 GB/s**. The ugly kernel at 49.7 GFLOP/s reaches **~199 GB/s**, since two 5,120-element `f32` slices take 40 KB and fit comfortably inside the Apple M4 Pro's 128 KB L1 cache. The naive version is nowhere near the memory roof, so something in execution itself must be holding it back.
+We can also read that formula backwards to check how much of the hardware we are actually using. At 4.2 GFLOP/s and 0.25 FLOP/byte, the [naive dot product](#naive-kernel) is effectively streaming data at only **~16.8 GB/s**. The [ugly kernel](#lanes-kernel) at 49.7 GFLOP/s reaches **~199 GB/s**, since two 5,120-element `f32` slices take 40 KB and fit comfortably inside the Apple M4 Pro's 128 KB L1 cache. The naive version is nowhere near the memory roof, so something in execution itself must be holding it back.
 
 ## SIMD, LLVM, and autovectorization
 
@@ -90,3 +96,67 @@ SIMD works best on **vertical** operations, where each lane only interacts with 
 Normally, you do not have to write SIMD instructions by hand. When you compile Rust, `rustc` checks your code and translates it into an intermediate form, then hands it to **LLVM**, the compiler backend that optimizes it and emits machine assembly. One of LLVM's jobs is **autovectorization**: it looks at ordinary scalar loops and tries to rewrite them using SIMD instructions automatically. There is one catch, though. LLVM is only allowed to do this if it can prove that the vectorized version always produces the exact same result as the original scalar loop.
 
 Because all of this happens behind the scenes, you cannot tell from Rust code alone whether LLVM vectorized a loop. To see the actual assembly instead of guessing, I used [`cargo-codegen`](https://github.com/fedemagnani/codegen), a small Cargo tool I built that compiles probe functions the way a downstream crate would and prints their instruction counts and `aarch64` assembly.
+
+## Why LLVM cannot vectorize the naive kernel
+
+Let us look at the hot loop `cargo-codegen` prints for the [naive `f32` dot product](#naive-kernel):
+
+<a id="naive-asm"></a>
+
+```asm
+L5:
+    ldp     q1, q2, [x11, #-32]
+    ldp     q3, q4, [x11], #64
+    ldp     q5, q6, [x12, #-32]
+    ldp     q7, q16, [x12], #64
+    fmul.4s v1, v1, v5
+    mov     s5, v1[3]
+    mov     s17, v1[2]
+    mov     s18, v1[1]
+    ; ... same fmul.4s and unpack for v2, v3, v4 ...
+    fadd    s0, s0, s1
+    fadd    s0, s0, s18
+    fadd    s0, s0, s17
+    fadd    s0, s0, s5
+    ; ... 12 more serial fadd instructions into s0 ...
+    subs    x13, x13, #16
+    b.ne    L5
+```
+
+Look at what LLVM did here. It actually vectorized the loads and the products with `fmul.4s`, because every multiplication `a[i] * b[i]` is independent of the others. Right after that, however, it unpacks every single lane back into scalar registers and runs 16 serial `fadd` instructions into `s0`, one after another.
+
+It vectorized the products, but refused to vectorize the sums. The reason is the IEEE 754 floating-point standard. Because floats round after every operation, floating-point addition is not associative:
+
+$$
+(x + y) + z \neq x + (y + z)
+$$
+
+You can check this in one line of Rust. `(1e20_f32 + -1e20_f32) + 1.0` gives `1.0`, while `1e20_f32 + (-1e20_f32 + 1.0)` gives `0.0` because `1.0` disappears when rounded next to `-1e20`. When we call `Iterator::sum` on `f32`, we are asking for the exact result of a strict left-to-right chain of additions: `(((a[0]*b[0] + a[1]*b[1]) + a[2]*b[2]) + ...)`. Splitting that chain across four SIMD lanes would change the order of additions and could produce a different float, so LLVM is not allowed to do it.
+
+Now compare that with the [`LANES` kernel](#lanes-kernel). By storing running totals in `acc = [0.0f32; LANES]` and walking fixed chunks from `as_chunks::<LANES>()`, we explicitly ask for `LANES` independent partial sums. LLVM no longer has to preserve a single left-to-right order inside the hot loop, so it keeps both the multiplies and the additions vertical across four vector registers `v0` through `v3`:
+
+<a id="lanes-asm"></a>
+
+```asm
+L1:
+    ldp     q5, q4, [x10]
+    ldp     q6, q7, [x10, #32]
+    ldp     q17, q16, [x11]
+    ldp     q18, q19, [x11, #32]
+    fmul.4s v7, v7, v19
+    fmul.4s v5, v5, v17
+    fmul.4s v4, v4, v16
+    fmul.4s v6, v6, v18
+    fadd.4s v1, v6, v1
+    fadd.4s v3, v4, v3
+    fadd.4s v2, v5, v2
+    fadd.4s v0, v7, v0
+    add     x11, x11, #64
+    add     x10, x10, #64
+    subs    x9, x9, #1
+    b.ne    L1
+```
+
+We only fall back to left-to-right scalar additions outside the hot loop: once for the small remainder slice that did not fill a chunk, and once at the very end to fold the lanes of `v0` through `v3` horizontally into a single `f32`.
+
+That explains why the ugly kernel vectorizes, and leaves one puzzle behind. A NEON register fits only four `f32` values, which should buy at most a 4x speedup, yet our `LANES = 16` kernel runs almost 12x faster. Where does the rest come from?
