@@ -3,6 +3,7 @@ share: true
 layout: post
 title: "Ugly (but fast) dot product"
 category: llm
+image: /assets/images/ugly-but-fast-dot-product-roofline.png
 ---
 
 ## TL;DR
