@@ -122,7 +122,7 @@ Let us look at the hot loop `cargo-codegen` prints for the [naive `f32` dot prod
 
 <a id="naive-asm"></a>
 
-```asm
+```nasm
 L5:
     ldp     q1, q2, [x11, #-32]
     ldp     q3, q4, [x11], #64
@@ -158,7 +158,7 @@ Now compare that with the [`LANES` kernel](#lanes-kernel). Instead of one runnin
 
 <a id="lanes-asm"></a>
 
-```asm
+```nasm
 L1:
     ldp     q5, q4, [x10]
     ldp     q6, q7, [x10, #32]
