@@ -1,6 +1,8 @@
-<!-- Excalidraw-style CPU pipelining staircase comparing 1 serial dependency chain (s0)
-     against 4 independent NEON accumulator registers (v0..v3) on a 4-cycle pipeline.
-     Self-contained inline SVG + vanilla JS. -->
+<!-- Excalidraw-style CPU cycle timeline: the hot loop of the naive kernel (1 serial fadd chain on s0)
+     against the hot loop of the TOT_LANES = 16 kernel (4 independent fadd.4s chains on v0..v3), one row per instruction.
+     A small scheduler places every instruction: it starts as soon as its inputs are ready, oldest first, with at most
+     3 loads and 4 floating-point instructions starting per cycle. Latencies and limits were measured on an Apple M4 Pro
+     P-core: load ~4 cycles, fmul 3, mov 2, fadd 2 (scalar and .4s). Self-contained inline SVG + vanilla JS. -->
 <style>
   @font-face { font-family: "Excalifont"; font-display: swap;
     src: url("{{ site.baseurl }}/assets/fonts/Excalifont-Regular-latin.woff2") format("woff2"),
@@ -24,48 +26,32 @@
     <button type="button" class="pa-btn" data-pa="reset" aria-label="reset">&#8634;</button>
   </div>
 
-  <svg viewBox="0 0 1070 436" xmlns="http://www.w3.org/2000/svg" style="width:100%; height:auto; display:block; font-family:inherit; color:inherit; fill:currentColor; user-select:none;">
+  <svg viewBox="0 0 1070 816" xmlns="http://www.w3.org/2000/svg" style="width:100%; height:auto; display:block; font-family:inherit; color:inherit; fill:currentColor; user-select:none;">
     <defs>
-      <filter id="pa-rough" filterUnits="userSpaceOnUse" x="0" y="0" width="1070" height="436">
-        <feTurbulence type="fractalNoise" baseFrequency="0.016" numOctaves="2" seed="29" result="n"/>
-        <feDisplacementMap in="SourceGraphic" in2="n" scale="2.0" xChannelSelector="R" yChannelSelector="G"/>
-      </filter>
-      <marker id="pa-arr-red" viewBox="0 0 12 12" refX="9.5" refY="6" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto">
-        <path d="M2.5,2.5 L9.5,6 L2.5,9.5" fill="none" stroke="#d9442b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      </marker>
+      <clipPath id="pa-clip"><rect x="204" y="34" width="838" height="776"/></clipPath>
     </defs>
 
     <!-- Clock cycle column headers & vertical grid -->
-    <text x="138" y="26" text-anchor="end" font-size="13.5" opacity=".75">clock cycle</text>
+    <text x="196" y="26" text-anchor="end" font-size="13.5" opacity=".75">clock cycle</text>
     <g id="pa-cycles-hdr" font-size="13" text-anchor="middle" opacity=".82"></g>
-    <g id="pa-grid" fill="none" stroke="currentColor" stroke-width="1" opacity=".13"></g>
+    <g id="pa-grid" fill="none" stroke="currentColor" stroke-width="1"></g>
 
     <!-- Active clock cycle highlight column -->
-    <rect id="pa-col-hl" x="152" y="34" width="74" height="364" rx="4" fill="#d9822b" fill-opacity=".11"/>
+    <rect id="pa-col-hl" x="206" y="34" width="19" height="774" rx="3" fill="#d9822b" fill-opacity=".16"/>
 
-    <!-- ===== Top panel: Naive kernel (1 dependency chain on s0) ===== -->
-    <text x="152" y="55" font-size="15.5">Naive: 1 dependency chain on s0  (((a + b) + c) + d)</text>
-    <text id="pa-naive-count" x="1040" y="55" text-anchor="end" font-size="14" fill="#d9442b"></text>
-
-    <text x="138" y="96" text-anchor="end" font-size="14" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">s0</text>
-    <text x="138" y="138" text-anchor="end" font-size="12" opacity=".6">started</text>
-
-    <g id="pa-naive-blocks"></g>
-    <g id="pa-naive-deps" filter="url(#pa-rough)" fill="none" stroke="#d9442b" stroke-width="1.6" stroke-linecap="round"></g>
-    <g id="pa-naive-starts"></g>
+    <!-- ===== Top panel: naive kernel, one hot-loop iteration = 16 products ===== -->
+    <text x="206" y="54" font-size="15.5">TOT_LANES = 1 (naive): one hot-loop iteration, 16 products</text>
+    <text id="pa-naive-count" x="1040" y="54" text-anchor="end" font-size="14" fill="#d9442b"></text>
 
     <!-- Divider -->
-    <line x1="36" y1="166" x2="1044" y2="166" stroke="currentColor" stroke-width="1.2" stroke-dasharray="6 5" opacity=".32"/>
+    <line x1="36" y1="440" x2="1044" y2="440" stroke="currentColor" stroke-width="1.2" stroke-dasharray="6 5" opacity=".32"/>
 
-    <!-- ===== Bottom panel: LANES = 16 (4 independent registers v0..v3) ===== -->
-    <text x="152" y="192" font-size="15.5">LANES = 16: 4 independent accumulator registers (v0..v3, 4 floats each)</text>
-    <text id="pa-vec-count" x="1040" y="192" text-anchor="end" font-size="14" fill="#2e9e4f"></text>
+    <!-- ===== Bottom panel: TOT_LANES = 16, 16 products per hot-loop iteration ===== -->
+    <text x="206" y="464" font-size="15.5">TOT_LANES = 16: 16 products per hot-loop iteration (#n)</text>
+    <text id="pa-vec-count" x="1040" y="464" text-anchor="end" font-size="14" fill="#2e9e4f"></text>
 
-    <g id="pa-vec-labels"></g>
-    <g id="pa-vec-blocks"></g>
-
-    <!-- Bottom caption -->
-    <text x="152" y="422" font-size="13" opacity=".78">Illustrative 4-cycle pipeline: naive starts 1 scalar add every 4 cycles; independent registers start 1 vector add every cycle.</text>
+    <g id="pa-labels"></g>
+    <g id="pa-blocks" clip-path="url(#pa-clip)"></g>
   </svg>
 </figure>
 
@@ -77,7 +63,7 @@
 
   let seed = 53;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
-  function roughRect(x, y, w, h, amp = 0.95) {
+  function roughRect(x, y, w, h, amp = 0.7) {
     const pts = [];
     const corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
     for (let c = 0; c < 4; c++) {
@@ -91,124 +77,187 @@
     return 'M' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L') + ' Z';
   }
 
-  const N_CYCLES = 12;
-  const X0 = 152, CW = 74; // 152..1040
-  const COLORS = ['#6a5acd', '#2e9e4f', '#d9822b', '#d9442b'];
-  const REGS = ['v0', 'v1', 'v2', 'v3'];
+  // ---- Timeline geometry ----
+  const N_CYCLES = 44;
+  const X0 = 206, CW = (1040 - X0) / N_CYCLES;
+  const PITCH = 16, BH = 12.5;
+  const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
 
-  // Static headers and vertical cycle grid
-  {
-    let hdr = '', grd = '';
-    for (let c = 0; c < N_CYCLES; c++) {
-      const x = X0 + c * CW;
-      hdr += `<text x="${x + CW / 2}" y="26">c${c + 1}</text>`;
-      grd += `<line x1="${x}" y1="34" x2="${x}" y2="398"/>`;
-    }
-    grd += `<line x1="${X0 + N_CYCLES * CW}" y1="34" x2="${X0 + N_CYCLES * CW}" y2="398"/>`;
-    $('pa-cycles-hdr').innerHTML = hdr;
-    $('pa-grid').innerHTML = grd;
-  }
+  // ---- Measured on an Apple M4 Pro P-core ----
+  const LOAD = 4, FMUL = 3, MOV = 2, FADD = 2;   // latencies, in cycles
+  const LOADS_PER_CYCLE = 3, FP_PER_CYCLE = 4;   // how many can start in one cycle
 
-  // 4-cycle latency blocks
-  const NAIVE_OPS = [
-    { start: 0, dur: 4, label: 'fadd 1  (a + b)' },
-    { start: 4, dur: 4, label: 'fadd 2  (+ c)' },
-    { start: 8, dur: 4, label: 'fadd 3  (+ d)' },
-  ];
+  const C_LOAD = '#6a5acd', C_MUL = '#d9822b', C_MOV = '#8a8a8a', C_ADD = '#d9442b', C_VADD = '#2e9e4f';
 
-  // Clean 1-per-cycle staircase: c1=v0, c2=v1, c3=v2, c4=v3, c5=v0, c6=v1, c7=v2, c8=v3, c9=v0
-  const VEC_OPS = [
-    { row: 0, start: 0, dur: 4, label: 'fadd.4s v0  (4 floats)' },
-    { row: 0, start: 4, dur: 4, label: 'fadd.4s v0  (4 floats)' },
-    { row: 0, start: 8, dur: 4, label: 'fadd.4s v0  (4 floats)' },
-    { row: 1, start: 1, dur: 4, label: 'fadd.4s v1  (4 floats)' },
-    { row: 1, start: 5, dur: 4, label: 'fadd.4s v1  (4 floats)' },
-    { row: 2, start: 2, dur: 4, label: 'fadd.4s v2  (4 floats)' },
-    { row: 2, start: 6, dur: 4, label: 'fadd.4s v2  (4 floats)' },
-    { row: 3, start: 3, dur: 4, label: 'fadd.4s v3  (4 floats)' },
-    { row: 3, start: 7, dur: 4, label: 'fadd.4s v3  (4 floats)' },
-  ];
-
-  // Static labels, dependency arcs, and naive start-slot markers
-  {
-    let vl = '';
-    for (let r = 0; r < 4; r++) {
-      const y = 210 + r * 46;
-      vl += `<text x="138" y="${y + 22}" text-anchor="end" font-size="14" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="${COLORS[r]}">${REGS[r]}</text>`;
-    }
-    $('pa-vec-labels').innerHTML = vl;
-
-    let deps = '';
-    for (let i = 0; i < NAIVE_OPS.length - 1; i++) {
-      const xEnd = X0 + (NAIVE_OPS[i].start + NAIVE_OPS[i].dur) * CW - 4;
-      const xNext = X0 + NAIVE_OPS[i + 1].start * CW + 4;
-      deps += `<path d="M${xEnd - 8},73 Q${(xEnd + xNext) / 2},62 ${xNext + 6},73" marker-end="url(#pa-arr-red)"/>`;
-    }
-    $('pa-naive-deps').innerHTML = deps;
-
-    let starts = '';
-    for (let c = 0; c < N_CYCLES; c++) {
-      const x = X0 + c * CW + 4;
-      const isStart = c % 4 === 0;
-      if (isStart) {
-        starts += `<text x="${x + (CW - 8) / 2}" y="139" text-anchor="middle" font-size="12" fill="#d9442b">start</text>`;
-      } else {
-        starts += `<rect x="${x}" y="121" width="${CW - 8}" height="24" rx="3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="4 4" opacity=".28"/>` +
-                  `<text x="${x + (CW - 8) / 2}" y="137" text-anchor="middle" font-size="11" opacity=".48">wait</text>`;
+  // ---- Scheduler: every instruction starts as soon as its inputs are ready, oldest first ----
+  // uops are listed in program order; each has { kind: 'load' | 'fp', lat, deps: [uop, ...] }
+  function schedule(uops) {
+    let left = uops.length;
+    for (let t = 0; left > 0 && t < 400; t++) {
+      let loads = LOADS_PER_CYCLE, fps = FP_PER_CYCLE;
+      for (const u of uops) {
+        if (u.start !== undefined) continue;
+        if (u.kind === 'load' ? loads === 0 : fps === 0) continue;
+        if (!u.deps.every(d => d.end !== undefined && d.end <= t)) continue;
+        u.start = t; u.end = t + u.lat; left--;
+        if (u.kind === 'load') loads--; else fps--;
       }
     }
-    $('pa-naive-starts').innerHTML = starts;
+  }
+  const load = () => ({ kind: 'load', lat: LOAD, deps: [] });
+  const fp = (lat, deps) => ({ kind: 'fp', lat, deps });
+
+  // ---- Naive hot loop: 4 ldp, 4 x (fmul.4s + 3 mov), 16 serial fadd on s0 ----
+  const NAIVE_LDP = ['ldp q1, q2, [x11, #-32]', 'ldp q3, q4, [x11], #64', 'ldp q5, q6, [x12, #-32]', 'ldp q7, q16, [x12], #64'];
+  const NAIVE_MUL = [
+    ['fmul.4s v1, v1, v5',  'mov s5, v1[3]',  'mov s17, v1[2]', 'mov s18, v1[1]'],
+    ['fmul.4s v2, v2, v6',  'mov s6, v2[3]',  'mov s19, v2[2]', 'mov s20, v2[1]'],
+    ['fmul.4s v3, v3, v7',  'mov s7, v3[3]',  'mov s21, v3[2]', 'mov s22, v3[1]'],
+    ['fmul.4s v4, v4, v16', 'mov s16, v4[3]', 'mov s23, v4[2]', 'mov s24, v4[1]'],
+  ];
+  const NAIVE_ADD = ['s1', 's18', 's17', 's5', 's2', 's20', 's19', 's6', 's3', 's22', 's21', 's7', 's4', 's24', 's23', 's16'];
+
+  function naiveIteration(prevAdd) {
+    const loads = Array.from({ length: 8 }, load);        // q1 q2 q3 q4 | q5 q6 q7 q16
+    const muls = [], movs = [], adds = [];
+    for (let j = 0; j < 4; j++) {
+      muls.push(fp(FMUL, [loads[j], loads[4 + j]]));
+      movs.push([3, 2, 1].map(() => fp(MOV, [muls[j]])));  // lanes 3, 2, 1 in listing order
+    }
+    for (let j = 0; j < 4; j++) {
+      for (const src of [muls[j], movs[j][2], movs[j][1], movs[j][0]]) {   // lanes 0, 1, 2, 3
+        const a = fp(FADD, prevAdd ? [src, prevAdd] : [src]);
+        adds.push(a); prevAdd = a;
+      }
+    }
+    const order = loads.concat(...muls.map((m, j) => [m, ...movs[j]]), adds);
+    return { loads, muls, movs, adds, order };
+  }
+  const n1 = naiveIteration(null), n2 = naiveIteration(n1.adds[15]);
+  schedule(n1.order.concat(n2.order));
+
+  // ---- TOT_LANES = 16 hot loop: 4 ldp, 4 fmul.4s, 4 fadd.4s on separate registers ----
+  const VEC_LDP = ['ldp q5, q4, [x10]', 'ldp q6, q7, [x10, #32]', 'ldp q17, q16, [x11]', 'ldp q18, q19, [x11, #32]'];
+  const VEC_MUL = ['fmul.4s v7, v7, v19', 'fmul.4s v5, v5, v17', 'fmul.4s v4, v4, v16', 'fmul.4s v6, v6, v18'];
+  const VEC_MUL_SRC = [[3, 7], [0, 4], [1, 5], [2, 6]];   // indices into q5 q4 q6 q7 | q17 q16 q18 q19
+  const VEC_ADD = ['fadd.4s v1, v6, v1', 'fadd.4s v3, v4, v3', 'fadd.4s v2, v5, v2', 'fadd.4s v0, v7, v0'];
+  const VEC_ADD_SRC = [3, 2, 1, 0];                        // which fmul feeds each fadd.4s
+
+  const vecIters = [];
+  {
+    let all = [];
+    for (let k = 0; k < 20; k++) {
+      const loads = Array.from({ length: 8 }, load);
+      const muls = VEC_MUL_SRC.map(([a, b]) => fp(FMUL, [loads[a], loads[b]]));
+      const adds = VEC_ADD_SRC.map((m, r) => fp(FADD, k ? [muls[m], vecIters[k - 1].adds[r]] : [muls[m]]));
+      vecIters.push({ loads, muls, adds });
+      all = all.concat(loads, muls, adds);
+    }
+    schedule(all);
+  }
+
+  // ---- Rows and bars ----
+  const labels = [];   // { y, text, color }
+  const naiveBars = [], vecBars = [];
+  const bar = (list, y, start, end, col, label, extra) => list.push(Object.assign({ y, start, end, col, label }, extra));
+  const pair = (loads, i) => [Math.min(loads[2 * i].start, loads[2 * i + 1].start), Math.max(loads[2 * i].end, loads[2 * i + 1].end)];
+
+  let y = 64;
+  for (let i = 0; i < 4; i++, y += PITCH) {
+    labels.push({ y, text: NAIVE_LDP[i] });
+    bar(naiveBars, y, ...pair(n1.loads, i), C_LOAD, '');
+  }
+  y += 5;
+  for (let j = 0; j < 4; j++) {
+    labels.push({ y, text: NAIVE_MUL[j][0] });
+    bar(naiveBars, y, n1.muls[j].start, n1.muls[j].end, C_MUL, '');
+    y += PITCH;
+    for (let m = 0; m < 3; m++, y += PITCH) {
+      labels.push({ y, text: NAIVE_MUL[j][m + 1] });
+      bar(naiveBars, y, n1.movs[j][m].start, n1.movs[j][m].end, C_MOV, '');
+    }
+  }
+  y += 5;
+  labels.push({ y, text: 'fadd s0, s0, sN', color: C_ADD });
+  n1.adds.forEach((a, i) => bar(naiveBars, y, a.start, a.end, C_ADD, NAIVE_ADD[i], { adds: 1 }));
+  y += PITCH + 4;
+  {
+    // the next iteration is loaded and multiplied early, then waits for the chain on s0
+    const ready = Math.max(...n2.muls.map(u => u.end), ...n2.movs.flat().map(u => u.end));
+    labels.push({ y, text: 'next iteration', plain: true });
+    bar(naiveBars, y, ready, n2.adds[0].start, C_ADD, 'next 16 products are ready and wait for s0', { wait: true });
+  }
+
+  y = 474;
+  for (let i = 0; i < 4; i++, y += 2 * PITCH) {
+    labels.push({ y: y + PITCH / 2, text: VEC_LDP[i] });
+    vecIters.forEach((it, k) => bar(vecBars, y + (k % 2) * PITCH, ...pair(it.loads, i), C_LOAD, '#' + (k + 1)));
+  }
+  y += 5;
+  for (let i = 0; i < 4; i++, y += 2 * PITCH) {
+    labels.push({ y: y + PITCH / 2, text: VEC_MUL[i] });
+    vecIters.forEach((it, k) => bar(vecBars, y + (k % 2) * PITCH, it.muls[i].start, it.muls[i].end, C_MUL, '#' + (k + 1)));
+  }
+  y += 5;
+  for (let i = 0; i < 4; i++, y += PITCH) {
+    labels.push({ y, text: VEC_ADD[i], color: C_VADD });
+    vecIters.forEach((it, k) => bar(vecBars, y, it.adds[i].start, it.adds[i].end, C_VADD, '#' + (k + 1), { adds: 4 }));
+  }
+
+  // ---- Static headers, grid and row labels ----
+  {
+    let hdr = '', grd = '';
+    for (let c = 0; c <= N_CYCLES; c++) {
+      const x = X0 + c * CW;
+      grd += `<line x1="${x.toFixed(1)}" y1="34" x2="${x.toFixed(1)}" y2="808" opacity="${c % 5 === 0 ? '.26' : '.09'}"/>`;
+      if (c < N_CYCLES && (c === 0 || (c + 1) % 5 === 0)) hdr += `<text x="${(x + CW / 2).toFixed(1)}" y="26">${c + 1}</text>`;
+    }
+    $('pa-cycles-hdr').innerHTML = hdr;
+    $('pa-grid').innerHTML = grd;
+    $('pa-col-hl').setAttribute('width', CW.toFixed(1));
+    $('pa-labels').innerHTML = labels.map(l =>
+      `<text x="196" y="${(l.y + 10.5).toFixed(1)}" text-anchor="end" font-size="${l.plain ? 12.5 : 11}"` +
+      (l.plain ? ' opacity=".7"' : ` font-family="${MONO}"`) + (l.color ? ` fill="${l.color}"` : '') + `>${l.text}</text>`).join('');
   }
 
   let cycle = 0;
   let playing = true;
   let timer = null;
 
+  function drawBars(bars) {
+    let html = '', done = 0;
+    for (const b of bars) {
+      if (b.start >= N_CYCLES) continue;
+      const x = X0 + b.start * CW + 1.5;
+      const w = (b.end - b.start) * CW - 3;
+      const active = cycle >= b.start && cycle < b.end;
+      const finished = cycle >= b.end - 1;
+      if (finished && b.adds) done += b.adds;
+      const tx = (x + w / 2).toFixed(1), ty = (b.y + 10).toFixed(1);
+      if (b.wait) {
+        html += `<g opacity="${active ? '.95' : '.34'}">` +
+                `<rect x="${x.toFixed(1)}" y="${b.y}" width="${w.toFixed(1)}" height="${BH}" rx="3" fill="${b.col}" fill-opacity="${active ? '.10' : '0'}" stroke="${b.col}" stroke-width="1.2" stroke-dasharray="5 4"/>` +
+                `<text x="${tx}" y="${ty}" text-anchor="middle" font-size="11.5" fill="${b.col}">${b.label}</text></g>`;
+        continue;
+      }
+      html += `<g opacity="${active ? 1 : finished ? .8 : .34}">` +
+              `<rect x="${x.toFixed(1)}" y="${b.y}" width="${w.toFixed(1)}" height="${BH}" rx="3" fill="${b.col}" fill-opacity="${active ? '.45' : finished ? '.20' : '.06'}"/>` +
+              `<path d="${roughRect(x, b.y, w, BH)}" fill="none" stroke="${b.col}" stroke-width="${active ? '1.8' : '1.2'}"/>` +
+              (b.label ? `<text x="${tx}" y="${ty}" text-anchor="middle" font-size="10.5">${b.label}</text>` : '') +
+              `</g>`;
+    }
+    return [html, done];
+  }
+
   function render() {
     seed = 53;
-    $('pa-col-hl').setAttribute('x', X0 + cycle * CW);
-
-    // Naive blocks
-    let nb = '';
-    let naiveDone = 0;
-    for (const op of NAIVE_OPS) {
-      const x = X0 + op.start * CW + 4;
-      const w = op.dur * CW - 8;
-      const active = cycle >= op.start && cycle < op.start + op.dur;
-      const done = cycle >= op.start + op.dur - 1;
-      if (done) naiveDone += 1;
-      const fillOp = active ? '.34' : done ? '.17' : '.06';
-      const strokeOp = active ? '1' : done ? '.78' : '.32';
-      nb += `<g opacity="${strokeOp}">` +
-            `<rect x="${x}" y="76" width="${w}" height="34" rx="4" fill="#d9442b" fill-opacity="${fillOp}"/>` +
-            `<path d="${roughRect(x, 76, w, 34, 0.9)}" fill="none" stroke="#d9442b" stroke-width="${active ? '2.0' : '1.4'}"/>` +
-            `<text x="${x + w / 2}" y="98" text-anchor="middle" font-size="13">${op.label}</text>` +
-            `</g>`;
-    }
-    $('pa-naive-blocks').innerHTML = nb;
-    $('pa-naive-count').textContent = `cycle ${cycle + 1}: ${naiveDone} float${naiveDone === 1 ? '' : 's'} done`;
-
-    // Vector staircase blocks
-    let vb = '';
-    let vecDone = 0;
-    for (const op of VEC_OPS) {
-      const x = X0 + op.start * CW + 4;
-      const y = 210 + op.row * 46;
-      const w = op.dur * CW - 8;
-      const col = COLORS[op.row];
-      const active = cycle >= op.start && cycle < op.start + op.dur;
-      const done = cycle >= op.start + op.dur - 1;
-      if (done) vecDone += 4;
-      const fillOp = active ? '.34' : done ? '.17' : '.06';
-      const strokeOp = active ? '1' : done ? '.78' : '.32';
-      vb += `<g opacity="${strokeOp}">` +
-            `<rect x="${x}" y="${y}" width="${w}" height="34" rx="4" fill="${col}" fill-opacity="${fillOp}"/>` +
-            `<path d="${roughRect(x, y, w, 34, 0.9)}" fill="none" stroke="${col}" stroke-width="${active ? '2.0' : '1.4'}"/>` +
-            `<text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" font-size="13">${op.label}</text>` +
-            `</g>`;
-    }
-    $('pa-vec-blocks').innerHTML = vb;
-    $('pa-vec-count').textContent = `cycle ${cycle + 1}: ${vecDone} floats done`;
+    $('pa-col-hl').setAttribute('x', (X0 + cycle * CW).toFixed(1));
+    const [nb, naiveDone] = drawBars(naiveBars);
+    const [vb, vecDone] = drawBars(vecBars);
+    $('pa-blocks').innerHTML = nb + vb;
+    const s = n => `${n} product${n === 1 ? '' : 's'} summed`;
+    $('pa-naive-count').textContent = `after cycle ${cycle + 1}: ${s(naiveDone)}`;
+    $('pa-vec-count').textContent = `after cycle ${cycle + 1}: ${s(vecDone)}`;
   }
 
   const ICON_PLAY = '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4 2.5 L13 8 L4 13.5 Z"/></svg>';
@@ -224,7 +273,7 @@
       timer = setInterval(() => {
         cycle = (cycle + 1) % N_CYCLES;
         render();
-      }, 900);
+      }, 450);
     }
   }
 
